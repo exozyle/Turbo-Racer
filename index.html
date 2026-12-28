@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Turbo Racer 3D</title>
+<meta name="claude:search" content="A 3D open-wheel formula-style racing game. Pick one of six cars and ten circuits, then drive three laps against eleven computer cars with a chase or cockpit camera, using arrow keys, WASD or touch buttons. Lap timer, speedometer and a sunny grass circuit.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#87b9e8;font:700 16px system-ui,sans-serif;color:#fff;touch-action:none;user-select:none}
+canvas{display:block}
+#hud,#spd{position:fixed;left:12px;text-shadow:0 1px 4px #000;white-space:pre;top:calc(12px + env(safe-area-inset-top,0px))}
+#spd{top:auto;bottom:calc(100px + env(safe-area-inset-bottom,0px));font:italic 800 34px system-ui}
+#pad{position:fixed;left:8px;right:8px;bottom:calc(10px + env(safe-area-inset-bottom,0px));display:flex;gap:8px}
+button{font:800 18px system-ui;padding:18px 0;flex:1;border:0;border-radius:12px;background:#000a;color:#fff;touch-action:none}
+#menu{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#0009;text-align:center;padding:20px}
+#menu[hidden]{display:none}
+#menu button{flex:none;width:220px;background:#e10600;margin-top:12px}
+select{width:260px;padding:10px;border-radius:10px;margin-top:8px;font:700 16px system-ui}
+#menu{overflow:auto;justify-content:safe center}
+#quit{position:fixed;right:12px;top:calc(62px + env(safe-area-inset-top,0px));padding:10px 14px}
+#cam{position:fixed;right:12px;top:calc(12px + env(safe-area-inset-top,0px));padding:10px 14px}
+</style>
+</head>
+<body>
+<div id="hud"></div><div id="spd"></div><button id="cam">Camera</button><button id="quit">Menu</button>
+<div id="pad"><button data-k="a">◀</button><button data-k="d">▶</button><button data-k="s">BRAKE</button><button data-k="w">GAS</button></div>
+<div id="menu"><h1 id="msg">TURBO RACER 3D</h1><p>3 laps. 11 rivals. WASD or arrows, C for camera.</p>
+<select id="car" aria-label="Car"></select><select id="map" aria-label="Map"></select>
+<select id="gfx" aria-label="Graphics quality"><option value="0">Graphics: Low (fast)</option><option value="1" selected>Graphics: Medium</option><option value="2">Graphics: High</option></select><button id="go">Start race</button></div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const T=THREE,$=id=>document.getElementById(id),V=(x,y,z)=>new T.Vector3(x,y,z);
+const R=new T.WebGLRenderer({antialias:true});R.setPixelRatio(Math.min(devicePixelRatio,2));R.shadowMap.enabled=true;R.shadowMap.type=T.PCFSoftShadowMap;document.body.prepend(R.domElement);
+const S=new T.Scene();S.background=new T.Color(0x87b9e8);S.fog=new T.Fog(0x87b9e8,150,600);
+const cam=new T.PerspectiveCamera(70,1,.1,900);
+const size=()=>{R.setSize(innerWidth,innerHeight);cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix()};addEventListener('resize',size);size();
+S.add(new T.HemisphereLight(0xffffff,0x446633,.75));
+const sun=new T.DirectionalLight(0xfff2d0,.9);sun.castShadow=true;sun.shadow.mapSize.set(1024,1024);
+Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30});S.add(sun,sun.target);
+const mat=(c,m=0,r=.8)=>new T.MeshStandardMaterial({color:c,metalness:m,roughness:r});
+function noise(n,rep,normal){
+  const c=document.createElement('canvas');c.width=c.height=n;const g=c.getContext('2d'),d=g.createImageData(n,n),h=Array.from({length:n*n},Math.random),at=(x,y)=>h[((y+n)%n)*n+(x+n)%n];
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++){const v=200+55*at(x,y);d.data.set(normal?[128+(at(x-1,y)-at(x+1,y))*90,128+(at(x,y-1)-at(x,y+1))*90,255,255]:[v,v,v,255],(y*n+x)*4)}
+  g.putImageData(d,0,0);const t=new T.CanvasTexture(c);t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rep,rep);return t;
+}
+const grain=noise(128,1),bump=noise(128,1,true),gGrain=noise(128,300),gBump=noise(128,300,true),flake=noise(64,6,true);
+const sky=document.createElement('canvas');sky.width=16;sky.height=64;{const g=sky.getContext('2d'),q=g.createLinearGradient(0,0,0,64);q.addColorStop(0,'#5b8fd9');q.addColorStop(.5,'#fff');q.addColorStop(.6,'#555');q.addColorStop(1,'#222');g.fillStyle=q;g.fillRect(0,0,16,64)}
+const env=new T.CanvasTexture(sky);env.mapping=T.EquirectangularReflectionMapping;
+const coat=c=>new T.MeshPhysicalMaterial({color:c,metalness:.45,roughness:.4,clearcoat:1,clearcoatRoughness:.08,envMap:env,normalMap:flake,normalScale:new T.Vector2(.08,.08)});
+const shade=document.createElement('canvas');shade.width=shade.height=64;{const g=shade.getContext('2d'),q=g.createRadialGradient(32,32,4,32,32,32);q.addColorStop(0,'#000b');q.addColorStop(1,'#0000');g.fillStyle=q;g.fillRect(0,0,64,64)}
+const ao=new T.MeshBasicMaterial({map:new T.CanvasTexture(shade),transparent:true,depthWrite:false});
+function contact(w,d,p,x=0,z=0){const o=new T.Mesh(new T.PlaneGeometry(w,d),ao);o.rotation.x=-Math.PI/2;o.position.set(x,.04,z);p.add(o)}
+function bevel(w,h,d,m,x,y,z,p){
+  const e=Math.min(w,h,d)*.22,a=w/2-e,b=h/2-e,q=new T.Shape([[-a,-b],[a,-b],[a,b],[-a,b]].map(v=>new T.Vector2(...v)));
+  const g=new T.ExtrudeGeometry(q,{depth:d-2*e,bevelSize:e,bevelThickness:e,bevelSegments:2});g.translate(0,0,-(d-2*e)/2);return mesh(g,m,x,y,z,p);
+}
+function mesh(g,m,x,y,z,p=S){const o=new T.Mesh(g,m);o.position.set(x,y,z);o.castShadow=true;p.add(o);return o}
+const box=(w,h,d,m,x,y,z,p)=>mesh(new T.BoxGeometry(w,h,d),m,x,y,z,p);
+let world,P,D,L,curve,ground;
+// track
+// name, grass, sky, tree, radius, wave1, size1, wave2, size2
+const MAPS=[['Green Valley',0x3f8f3a,0x87b9e8,0x1f5c2e,120,2,.2,3,.08],['Desert Dunes',0xd2a45c,0xf3c98b,0x6b8e23,135,3,.18,2,.08],['Snow Peak',0xe8eef5,0xaebfd4,0x2f5d50,115,4,.14,2,.1],['Sunset Coast',0x5a8f4a,0xff9a6b,0x2e5e3a,140,2,.28,5,.04],['Neon Night',0x141428,0x0b0b1e,0xff3fb4,125,5,.1,3,.12],['Autumn Forest',0x8a6b2d,0xbfd3e6,0xc2410c,120,3,.22,4,.06],['Volcano Ring',0x2b2220,0x6b2f2a,0xff5a1f,110,4,.18,3,.08],['Candy Land',0xffb3d1,0xc9e9ff,0x7ee8c5,115,6,.1,2,.14],['Speed Oval',0x4d9a45,0x9fd0f5,0x276738,150,2,.3,4,0],['Twisty City',0x6b7280,0x94a3b8,0x374151,130,5,.13,2,.15]];
+const N=600,W=8,side=i=>V(D[i].z,0,-D[i].x);
+function strip(a,b,y,col){
+  const pos=[],c=[],idx=[];
+  for(let i=0;i<=N;i++){
+    const k=i%N,s=side(k),q=new T.Color(col(i));
+    for(const o of [a,b]){pos.push(P[k].x+s.x*o,y,P[k].z+s.z*o);c.push(q.r,q.g,q.b)}
+    if(i<N){const n=i*2;idx.push(n,n+1,n+2,n+1,n+3,n+2)}
+  }
+  let g=new T.BufferGeometry();g.setIndex(idx);g.setAttribute('position',new T.Float32BufferAttribute(pos,3));g.setAttribute('color',new T.Float32BufferAttribute(c,3));
+  const uv=[];for(let i=0;i<pos.length;i+=3)uv.push(pos[i]/6,pos[i+2]/6);g.setAttribute('uv',new T.Float32BufferAttribute(uv,2));
+  g=g.toNonIndexed();g.computeVertexNormals();
+  const o=new T.Mesh(g,new T.MeshStandardMaterial({vertexColors:true,roughness:.85,side:T.DoubleSide,map:grain,normalMap:bump}));o.receiveShadow=true;world.add(o);
+}
+function build(m){
+  const [,gc,sc,tc,rad,a,as,b,bs]=MAPS[m];
+  if(world){S.remove(world);world.traverse(o=>o.geometry&&o.geometry.dispose())}
+  world=new T.Group();S.add(world);S.background=new T.Color(sc);S.fog=new T.Fog(sc,150,600);
+  curve=new T.CatmullRomCurve3(Array.from({length:24},(_,i)=>{const t=i/24*Math.PI*2,q=rad*(1+as*Math.sin(a*t+m)+bs*Math.sin(b*t));return V(Math.cos(t)*q,0,Math.sin(t)*q)}),true,'centripetal');
+  P=curve.getSpacedPoints(N).slice(0,N);D=P.map((p,i)=>P[(i+1)%N].clone().sub(p).normalize());L=curve.getLength();
+  ground=mesh(new T.PlaneGeometry(2000,2000),new T.MeshStandardMaterial({color:gc,map:gGrain,normalMap:gBump}),0,-.05,0,world);ground.rotation.x=-Math.PI/2;ground.castShadow=false;ground.receiveShadow=true;
+  strip(-W,W,0,i=>i%8<4?0x3a3a3f:0x3d3d42);
+for(const k of [-1,1]){strip(k*W,k*(W+1.4),.02,i=>(i>>2)%2?0xd00000:0xffffff);strip(k*(W-.5),k*(W-.2),.01,()=>0xffffff)}
+for(let i=-8;i<8;i++)for(let j=0;j<2;j++){const s0=side(0),o=box(1,.02,1,mat((i+j)&1?0x111111:0xffffff),P[0].x+s0.x*(i+.5)+D[0].x*j,.02,P[0].z+s0.z*(i+.5)+D[0].z*j,world);o.rotation.y=Math.atan2(D[0].x,D[0].z)}
+for(let i=0;i<N;i+=5)for(const k of [-1,1]){const p=P[i].clone().addScaledVector(side(i),k*14);const b=box(.6,1.1,5,mat((i/5)%2?0x1d4ed8:0xdddddd),p.x,.55,p.z,world);b.rotation.y=Math.atan2(D[i].x,D[i].z);b.castShadow=false}
+  const leaf=new T.ConeGeometry(3,8,9),green=new T.MeshStandardMaterial({color:tc,emissive:tc,emissiveIntensity:.18,normalMap:bump});
+  for(let n=0,t=0;n<160&&t<2000;t++){const x=Math.random()*480-240,z=Math.random()*480-240;if(near(x,z)[1]>22){mesh(leaf,green,x,4,z,world).castShadow=false;contact(9,9,world,x,z);n++}}
+}
+const near=(x,z)=>{let b=0,m=1e9;for(let i=0;i<N;i++){const d=(P[i].x-x)**2+(P[i].z-z)**2;if(d<m){m=d;b=i}}return [b,Math.sqrt(m)]};
+// cars
+function car(col){
+  const g=new T.Group(),paint=coat(col),dark=mat(0x111114,.3,.5),tire=mat(0x0c0c0c);
+  bevel(.8,.4,3.2,paint,0,.55,0,g);bevel(.4,.25,1.5,paint,0,.48,2.1,g);
+  for(const x of [-.7,.7])bevel(.55,.35,1.5,paint,x,.45,-.4,g);
+  bevel(2.2,.08,.55,dark,0,.25,2.85,g);bevel(1.6,.1,.6,paint,0,1.15,-1.9,g);
+  for(const x of [-.8,.8])box(.08,.6,.75,dark,x,.95,-1.9,g);
+  bevel(.3,.5,1,paint,0,.95,-.8,g);mesh(new T.SphereGeometry(.24,12,10),mat(0xffffff,.3,.3),0,.92,.05,g);
+  const halo=mesh(new T.TorusGeometry(.4,.045,6,16,Math.PI),dark,0,.95,.25,g);halo.rotation.x=Math.PI/2;
+  g.wheels=[];g.paint=paint;contact(3.6,6,g);
+  for(const [x,z] of [[-1.05,1.8],[1.05,1.8],[-1.05,-1.4],[1.05,-1.4]]){
+    const w=new T.Group();w.position.set(x,.45,z);g.add(w);
+    const c=mesh(new T.CylinderGeometry(.45,.45,.5,18),tire,0,0,0,w);c.rotation.z=Math.PI/2;
+    box(.52,.5,.09,mat(0xbbbbbb,.8,.3),0,0,0,w);
+    box(1,.06,.08,dark,x/2,.5,z,g);g.wheels.push(w);
+  }
+  S.add(g);return g;
+}
+// name, color, acceleration, top speed, grip
+const CARS=[['Red Comet',0xe10600,28,85,1],['Blue Bolt',0x0057ff,33,80,1],['Orange Rocket',0xff8700,26,93,.92],['Green Grip',0x00b37e,28,82,1.18],['White Ghost',0xf5f5f5,30,87,.98],['Purple Storm',0x7c3aed,31,86,1.05]];
+CARS.forEach((c,i)=>$('car').add(new Option(c[0],i)));MAPS.forEach((m,i)=>$('map').add(new Option(m[0],i)));
+const me=car(0xe10600),rivals=Array.from({length:11},(_,i)=>({g:car(CARS[(i+1)%6][1]),i}));
+let x,z,h,v=0,prog,last,time,lapStart,best,state='menu',count,view=0,keys={};
+function place(r,dt){
+  r.d+=r.v*dt;const f=((r.d/L*N)%N+N)%N,i=f|0,t=f-i,p=P[i].clone().lerp(P[(i+1)%N],t),s=side(i);
+  r.g.position.copy(p.addScaledVector(s,r.off));r.g.rotation.y=Math.atan2(D[i].x,D[i].z);
+}
+function reset(){
+  rivals.forEach(r=>{r.d=8+r.i*6;r.off=r.i%2?3.5:-3.5;r.v=0;r.top=42+r.i*2;place(r,0)});
+  x=P[N-4].x;z=P[N-4].z;h=Math.atan2(D[N-4].x,D[N-4].z);v=0;prog=-4;last=N-4;time=0;lapStart=0;best=0;keys={};
+}
+const fmt=t=>(t/60|0)+':'+(t%60).toFixed(2).padStart(5,'0');
+let lap=1;
+function update(dt){
+  if(count>0){count-=dt;$('hud').textContent='GET READY '+Math.ceil(count);return}
+  time+=dt;
+  const gas=keys.w||keys.arrowup,brake=keys.s||keys.arrowdown,steer=(keys.a||keys.arrowleft?1:0)-(keys.d||keys.arrowright?1:0);
+  const [,,acc,top,grip]=CARS[$('car').value],[i,dist]=near(x,z),grass=dist>W+1.4;
+  v+=((gas?acc*(1-v/top):0)-(brake?45:0)-v*.08-(grass?v*.9:0))*dt;v=Math.max(0,v);
+  h+=steer*grip*dt*Math.min(v/12,1)*(2-v/70);
+  x+=Math.sin(h)*v*dt;z+=Math.cos(h)*v*dt;
+  if(dist>13){const k=13/dist;x=P[i].x+(x-P[i].x)*k;z=P[i].z+(z-P[i].z)*k;v*=.96}
+  for(const r of rivals){
+    r.v+=(r.top-r.v)*dt*.5;place(r,dt);
+    const dx=x-r.g.position.x,dz=z-r.g.position.z,d=Math.hypot(dx,dz);
+    if(d<2.6&&d>0){x+=dx/d*(2.6-d);z+=dz/d*(2.6-d);v*=.97}
+  }
+  let delta=i-last;if(delta>N/2)delta-=N;if(delta<-N/2)delta+=N;prog+=delta;last=i;
+  if(prog>=lap*N){const t=time-lapStart;best=best?Math.min(best,t):t;lapStart=time;lap++}
+  const myD=prog/N*L,pos=1+rivals.filter(r=>r.d>myD).length;
+  $('hud').textContent='LAP '+Math.min(lap,3)+'/3   P'+pos+'/12\n'+fmt(time)+(best?'\nBest lap '+fmt(best):'');
+  if(lap>3){state='menu';$('msg').textContent='You finished P'+pos+'!';$('go').textContent='Race again';$('menu').hidden=false}
+}
+let prev=0;
+function frame(t){
+  const dt=Math.min((t-prev)/1000,.05);prev=t;
+  if(state==='race')update(dt);
+  me.position.set(x,0,z);me.rotation.y=h;
+  for(const w of me.wheels)w.rotation.x+=v*dt*2;
+  const f=V(Math.sin(h),0,Math.cos(h)),at=V(x,0,z);
+  cam.position.copy(at).addScaledVector(f,view?-.55:-8.5);cam.position.y=view?1.55:3.4;
+  cam.lookAt(at.clone().addScaledVector(f,12).setY(view?.9:.8));
+  cam.fov=68+v*.22;cam.updateProjectionMatrix();
+  sun.position.set(x+25,45,z+15);sun.target.position.copy(at);
+  $('spd').textContent=Math.round(v*3.6)+' km/h';
+  R.render(S,cam);requestAnimationFrame(frame);
+}
+function apply(){
+  const q=+$('gfx').value;R.setPixelRatio(Math.min(devicePixelRatio,[.75,1.25,2][q]));size();
+  sun.castShadow=q>0;const n=q>1?2048:1024;sun.shadow.mapSize.set(n,n);if(sun.shadow.map){sun.shadow.map.dispose();sun.shadow.map=null}
+  me.paint.color.set(CARS[$('car').value][1]);
+  try{localStorage.racer=JSON.stringify([$('car').value,$('map').value,$('gfx').value])}catch(e){}
+}
+try{const o=JSON.parse(localStorage.racer);['car','map','gfx'].forEach((k,i)=>$(k).value=o[i])}catch(e){}
+for(const k of ['car','gfx'])$(k).onchange=apply;
+$('map').onchange=()=>{apply();build(+$('map').value);reset()};
+$('quit').onclick=()=>{state='menu';v=0;$('msg').textContent='TURBO RACER 3D';$('go').textContent='Start race';$('menu').hidden=false;$('quit').blur()};
+$('go').onclick=()=>{apply();reset();lap=1;count=3;state='race';$('menu').hidden=true;$('go').blur()};
+$('cam').onclick=()=>{view^=1;$('cam').blur()};
+addEventListener('keydown',e=>{const k=e.key.toLowerCase();keys[k]=true;if(k==='c'&&!e.repeat)view^=1;if(k.startsWith('arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+addEventListener('blur',()=>keys={});
+for(const b of document.querySelectorAll('[data-k]')){
+  b.onpointerdown=()=>keys[b.dataset.k]=true;
+  b.onpointerup=b.onpointerleave=b.onpointercancel=()=>keys[b.dataset.k]=false;
+}
+build(+$('map').value);apply();reset();requestAnimationFrame(frame);
+</script>
+</body>
+</html>
